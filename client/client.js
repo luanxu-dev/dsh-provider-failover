@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
 
     const React = require('react');
     const h = React.createElement;
-    const { useState, useEffect, useCallback } = React;
+    const { useState, useEffect, useCallback, useMemo } = React;
 
     const PANEL_ID = 'provider-failover-quota';
 
@@ -36,6 +36,25 @@ window.__ModuleLoader__.load({
       return `${(sec / 3600).toFixed(1)}h`;
     }
 
+    function fmtModel(m) {
+      if (!m || !m.provider) return '-';
+      return `${m.provider}/${m.model}${m.reasoningEffort ? ` (${m.reasoningEffort})` : ''}`;
+    }
+
+    const btnStyle = {
+      padding: '6px 12px',
+      fontSize: '12px',
+      fontWeight: 600,
+      borderRadius: '8px',
+      border: '1px solid var(--dsw-alias-border-default, rgba(148,163,184,0.4))',
+      background: 'var(--dsw-alias-bg-elevated, #fff)',
+      color: 'var(--dsw-alias-fg-primary, #0f172a)',
+      cursor: 'pointer',
+    };
+
+    const primaryBtn = { ...btnStyle, background: '#2563eb', color: '#fff', borderColor: '#2563eb' };
+    const dangerBtn = { ...btnStyle, color: '#b91c1c', borderColor: 'rgba(220,38,38,0.35)' };
+
     function Bar({ pct, label, right, isRemaining = false }) {
       const fill = pct == null ? 0 : Math.max(0, Math.min(100, pct));
       const color = pctColor(pct, isRemaining);
@@ -50,7 +69,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function Card({ title, badge, badgeColor, children }) {
+    function Card({ title, badge, badgeColor, extra, children }) {
       return h('div', {
         style: {
           border: '1px solid var(--dsw-alias-border-default, rgba(148,163,184,0.28))',
@@ -60,18 +79,14 @@ window.__ModuleLoader__.load({
           minWidth: 0,
         },
       },
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' } },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' } },
           h('div', { style: { fontSize: '14px', fontWeight: 700, color: 'var(--dsw-alias-fg-primary, #0f172a)' } }, title),
-          badge ? h('span', {
-            style: {
-              fontSize: '11px',
-              fontWeight: 600,
-              padding: '2px 8px',
-              borderRadius: '999px',
-              color: '#fff',
-              background: badgeColor || '#64748b',
-            },
-          }, badge) : null
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+            extra || null,
+            badge ? h('span', {
+              style: { fontSize: '11px', fontWeight: 600, padding: '2px 8px', borderRadius: '999px', color: '#fff', background: badgeColor || '#64748b' },
+            }, badge) : null
+          )
         ),
         children
       );
@@ -87,7 +102,309 @@ window.__ModuleLoader__.load({
       );
     }
 
+    async function apiJson(url, opts = {}) {
+      const res = await fetch(url, { credentials: 'same-origin', ...opts });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function TeamTab() {
+      const [team, setTeam] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const [busy, setBusy] = useState(false);
+      const [notice, setNotice] = useState('');
+      const [error, setError] = useState('');
+      const [selected, setSelected] = useState(() => new Set());
+      const [wsFilter, setWsFilter] = useState('');
+      const [search, setSearch] = useState('');
+      const [targetOption, setTargetOption] = useState('cc-v41f');
+      const [customProv, setCustomProv] = useState('');
+      const [customModel, setCustomModel] = useState('');
+      const [customEffort, setCustomEffort] = useState('high');
+      const [preview, setPreview] = useState(null);
+      const [newPresetName, setNewPresetName] = useState('');
+
+      const loadTeam = useCallback(async () => {
+        setLoading(true);
+        setError('');
+        try {
+          const d = await apiJson('/api/provider-failover/team');
+          setTeam(d);
+        } catch (e) {
+          setError(String(e?.message || e));
+        } finally {
+          setLoading(false);
+        }
+      }, []);
+
+      useEffect(() => { loadTeam(); }, [loadTeam]);
+
+      const members = team?.members || [];
+      const workspaces = useMemo(() => {
+        const s = new Set(members.map((m) => m.workspaceName).filter(Boolean));
+        return [...s].sort();
+      }, [members]);
+
+      const filteredMembers = useMemo(() => {
+        const q = search.trim().toLowerCase();
+        return members.filter((m) => {
+          if (wsFilter && m.workspaceName !== wsFilter) return false;
+          if (q && !m.handle.toLowerCase().includes(q) && !m.workspaceName.toLowerCase().includes(q) && !m.model.provider.toLowerCase().includes(q)) return false;
+          return true;
+        });
+      }, [members, wsFilter, search]);
+
+      const selectBy = (fn) => {
+        setSelected(new Set(members.filter(fn).map((m) => m.memberId)));
+      };
+
+      const toggleOne = (id) => {
+        const next = new Set(selected);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        setSelected(next);
+      };
+
+      const resolvedTarget = () => {
+        if (targetOption === '__custom__') {
+          if (!customProv.trim() || !customModel.trim()) return null;
+          return { provider: customProv.trim(), model: customModel.trim(), ...(customEffort.trim() ? { reasoningEffort: customEffort.trim() } : {}) };
+        }
+        return (team?.modelOptions || []).find((o) => o.id === targetOption)?.model || null;
+      };
+
+      const runPreviewPreset = async (preset) => {
+        setError(''); setNotice('');
+        try {
+          const d = await apiJson('/api/provider-failover/team/preview', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ presetId: preset.id }),
+          });
+          setPreview({ title: `预览方案：${preset.name}`, mode: 'preset', presetId: preset.id, changes: d.changes || [] });
+        } catch (e) { setError(String(e?.message || e)); }
+      };
+
+      const runApplyPreset = async (presetId, presetName) => {
+        setBusy(true); setError(''); setNotice('');
+        try {
+          const d = await apiJson('/api/provider-failover/team/apply-preset', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ presetId }),
+          });
+          setPreview(null);
+          setNotice(`已应用方案「${presetName}」：更新 ${d.changed}/${d.totalRequested ?? d.changed} 人${d.errors?.length ? `（失败 ${d.errors.length}）` : ''}`);
+          await loadTeam();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const runPreviewBatch = async () => {
+        const model = resolvedTarget();
+        if (selected.size === 0 || !model) { setError('请先勾选成员并选择目标模型'); return; }
+        setError(''); setNotice('');
+        try {
+          const ids = [...selected];
+          const d = await apiJson('/api/provider-failover/team/preview', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ memberIds: ids, model }),
+          });
+          setPreview({ title: `预览批量切换 -> ${fmtModel(model)}`, mode: 'batch', memberIds: ids, model, changes: d.changes || [] });
+        } catch (e) { setError(String(e?.message || e)); }
+      };
+
+      const runBatchUpdate = async (memberIds, model) => {
+        setBusy(true); setError(''); setNotice('');
+        try {
+          const d = await apiJson('/api/provider-failover/team/batch-update', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ memberIds, model }),
+          });
+          setPreview(null);
+          setNotice(`批量切换完成：更新 ${d.changed}/${d.totalRequested ?? d.changed} 人${d.errors?.length ? `（失败 ${d.errors.length}）` : ''}`);
+          await loadTeam();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const runRollback = async () => {
+        setBusy(true); setError(''); setNotice('');
+        try {
+          const d = await apiJson('/api/provider-failover/team/rollback', { method: 'POST' });
+          setNotice(`已回退到上次快照：恢复 ${d.changed} 人`);
+          await loadTeam();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const runSaveSnapshot = async () => {
+        const nm = newPresetName.trim();
+        if (!nm) { setError('请先输入新方案名称'); return; }
+        setBusy(true); setError(''); setNotice('');
+        try {
+          await apiJson('/api/provider-failover/team/save-preset', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: nm, description: `基于 ${members.length} 名成员当前分布保存的快照`, snapshotCurrent: true }),
+          });
+          setNewPresetName('');
+          setNotice(`已保存当前分布为新方案「${nm}」`);
+          await loadTeam();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const runDeletePreset = async (presetId) => {
+        setBusy(true); setError(''); setNotice('');
+        try {
+          await apiJson('/api/provider-failover/team/delete-preset', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ presetId }),
+          });
+          await loadTeam();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const toggleAutoSwitch = async () => {
+        const nextVal = !team?.autoSwitch?.enabled;
+        try {
+          await apiJson('/api/provider-failover/team/auto-switch', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ enabled: nextVal }),
+          });
+          setNotice(nextVal ? '已开启：额度耗尽时自动切换团队方案' : '已关闭：仅手动切换');
+          await loadTeam();
+        } catch (e) { setError(String(e?.message || e)); }
+      };
+
+      const summary = team?.summary || {};
+      const inputStyle = {
+        padding: '6px 10px', fontSize: '12px', borderRadius: '8px',
+        border: '1px solid var(--dsw-alias-border-default, rgba(148,163,184,0.4))',
+        background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'var(--dsw-alias-fg-primary, #0f172a)',
+      };
+
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+        // Top summary + auto-switch controls
+        h(Card, {
+          title: `团队模型总览（共 ${members.length} 人）`,
+          extra: h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
+            h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' } },
+              h('input', { type: 'checkbox', checked: Boolean(team?.autoSwitch?.enabled), onChange: toggleAutoSwitch }),
+              '按额度自动切方案'
+            ),
+            team?.lastSnapshot ? h('button', { style: btnStyle, disabled: busy, onClick: runRollback }, `回退上次 (${team.lastSnapshot.label})`) : null,
+            h('button', { style: btnStyle, disabled: loading, onClick: loadTeam }, loading ? '加载中…' : '刷新成员')
+          ),
+        },
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' } },
+            Object.entries(summary).map(([k, n]) => h('span', {
+              key: k,
+              style: { fontSize: '12px', padding: '4px 10px', borderRadius: '999px', background: 'rgba(37,99,235,0.1)', color: '#1d4ed8', fontWeight: 600 },
+            }, `${k} · ${n} 人`))
+          ),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
+            h('input', { style: { ...inputStyle, width: '220px' }, placeholder: '新方案名（保存当前分布）', value: newPresetName, onChange: (e) => setNewPresetName(e.target.value) }),
+            h('button', { style: btnStyle, disabled: busy, onClick: runSaveSnapshot }, '保存当前为方案')
+          )
+        ),
+
+        error ? h('div', { style: { padding: '10px 12px', borderRadius: '8px', background: '#fef2f2', color: '#b91c1c', fontSize: '13px' } }, error) : null,
+        notice ? h('div', { style: { padding: '10px 12px', borderRadius: '8px', background: '#f0fdf4', color: '#15803d', fontSize: '13px' } }, notice) : null,
+
+        // Diff preview banner
+        preview ? h(Card, {
+          title: `${preview.title}（共 ${preview.changes.length} 人将变更）`,
+          badge: preview.changes.length === 0 ? '无变化' : '待确认',
+          badgeColor: preview.changes.length === 0 ? '#64748b' : '#2563eb',
+          extra: h('div', { style: { display: 'flex', gap: '6px' } },
+            preview.changes.length > 0 ? h('button', {
+              style: primaryBtn,
+              disabled: busy,
+              onClick: () => preview.mode === 'preset' ? runApplyPreset(preview.presetId, preview.title) : runBatchUpdate(preview.memberIds, preview.model),
+            }, busy ? '执行中…' : '确认一键执行') : null,
+            h('button', { style: btnStyle, onClick: () => setPreview(null) }, '取消')
+          ),
+        },
+          preview.changes.length === 0
+            ? h('div', { style: { fontSize: '12px', color: '#64748b' } }, '所选成员当前已经是目标配置，无需变更。')
+            : h('div', { style: { maxHeight: '180px', overflowY: 'auto', fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, monospace' } },
+                preview.changes.map((c) => h('div', { key: c.memberId, style: { padding: '2px 0' } },
+                  `@${c.handle} (${c.workspaceName}): ${fmtModel(c.from)}  →  ${fmtModel(c.to)}`
+                ))
+              )
+        ) : null,
+
+        // Presets grid
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' } },
+          (team?.presets || []).map((p) => h(Card, {
+            key: p.id,
+            title: p.name,
+            badge: team?.autoSwitch?.activePresetId === p.id ? '当前激活' : (p.builtin ? '内置' : '自定义'),
+            badgeColor: team?.autoSwitch?.activePresetId === p.id ? '#16a34a' : '#64748b',
+          },
+            h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-fg-secondary, #475569)', marginBottom: '10px', lineHeight: 1.5 } }, p.description || ''),
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
+              h('button', { style: btnStyle, disabled: busy, onClick: () => runPreviewPreset(p) }, '预览变更'),
+              h('button', { style: primaryBtn, disabled: busy, onClick: () => runApplyPreset(p.id, p.name) }, '一键应用'),
+              !p.builtin ? h('button', { style: dangerBtn, disabled: busy, onClick: () => runDeletePreset(p.id) }, '删除') : null
+            )
+          ))
+        ),
+
+        // Batch operations panel
+        h(Card, { title: `批量操作（已勾选 ${selected.size} / ${members.length} 人）` },
+          // Quick select row
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' } },
+            h('button', { style: btnStyle, onClick: () => setSelected(new Set(filteredMembers.map((m) => m.memberId))) }, '全选当前'),
+            h('button', { style: btnStyle, onClick: () => setSelected(new Set()) }, '清空'),
+            h('button', { style: btnStyle, onClick: () => selectBy((m) => m.handle.endsWith('-pm') || m.handle === 'chief') }, '仅选 PM'),
+            h('button', { style: btnStyle, onClick: () => selectBy((m) => m.handle.includes('builder')) }, '仅选 Builder'),
+            h('button', { style: btnStyle, onClick: () => selectBy((m) => /reviewer|architect|strategist/.test(m.handle)) }, '仅选审查/架构'),
+            h('button', { style: btnStyle, onClick: () => selectBy((m) => m.model.provider === 'dsh-opencode-go') }, '在 OpenCode Go'),
+            h('button', { style: btnStyle, onClick: () => selectBy((m) => m.model.provider === 'antigravity-helium') }, '在 Helium'),
+            h('button', { style: btnStyle, onClick: () => selectBy((m) => m.model.provider === 'commandcode') }, '在 CommandCode')
+          ),
+          // Filter + target model bar
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' } },
+            h('select', { style: inputStyle, value: wsFilter, onChange: (e) => setWsFilter(e.target.value) },
+              h('option', { value: '' }, '全部工作区'),
+              workspaces.map((w) => h('option', { key: w, value: w }, w))
+            ),
+            h('input', { style: { ...inputStyle, width: '160px' }, placeholder: '搜索角色/项目', value: search, onChange: (e) => setSearch(e.target.value) }),
+            h('select', { style: inputStyle, value: targetOption, onChange: (e) => setTargetOption(e.target.value) },
+              (team?.modelOptions || []).map((o) => h('option', { key: o.id, value: o.id }, o.label)),
+              h('option', { value: '__custom__' }, '自定义 provider/model…')
+            ),
+            targetOption === '__custom__' ? h('input', { style: { ...inputStyle, width: '140px' }, placeholder: 'provider', value: customProv, onChange: (e) => setCustomProv(e.target.value) }) : null,
+            targetOption === '__custom__' ? h('input', { style: { ...inputStyle, width: '200px' }, placeholder: 'model', value: customModel, onChange: (e) => setCustomModel(e.target.value) }) : null,
+            targetOption === '__custom__' ? h('input', { style: { ...inputStyle, width: '80px' }, placeholder: 'effort', value: customEffort, onChange: (e) => setCustomEffort(e.target.value) }) : null,
+            h('button', { style: primaryBtn, disabled: busy || selected.size === 0, onClick: runPreviewBatch }, `批量切换所选 (${selected.size})`)
+          ),
+          // Member table
+          h('div', { style: { maxHeight: '340px', overflowY: 'auto', border: '1px solid rgba(148,163,184,0.2)', borderRadius: '8px' } },
+            filteredMembers.map((m) => h('label', {
+              key: m.memberId,
+              style: {
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px',
+                padding: '7px 10px', fontSize: '12px', cursor: 'pointer',
+                borderBottom: '1px solid rgba(148,163,184,0.12)',
+                background: selected.has(m.memberId) ? 'rgba(37,99,235,0.06)' : 'transparent',
+              },
+            },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } },
+                h('input', { type: 'checkbox', checked: selected.has(m.memberId), onChange: () => toggleOne(m.memberId) }),
+                h('strong', null, `@${m.handle}`),
+                h('span', { style: { color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, m.workspaceName)
+              ),
+              h('span', { style: { fontFamily: 'ui-monospace, SFMono-Regular, monospace', fontSize: '11px', color: 'var(--dsw-alias-fg-secondary, #475569)', whiteSpace: 'nowrap' } }, fmtModel(m.model))
+            ))
+          )
+        )
+      );
+    }
+
     function QuotaMainPanel() {
+      const [tab, setTab] = useState('quota');
       const [data, setData] = useState(null);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
@@ -96,10 +413,7 @@ window.__ModuleLoader__.load({
         setLoading(true);
         setError('');
         try {
-          const res = await fetch(`/api/provider-failover/status${force ? '?refresh=1' : ''}`, { credentials: 'same-origin' });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const json = await res.json();
-          if (!json?.ok) throw new Error(json?.error || 'load failed');
+          const json = await apiJson(`/api/provider-failover/status${force ? '?refresh=1' : ''}`);
           setData(json);
         } catch (e) {
           setError(String(e?.message || e));
@@ -110,15 +424,11 @@ window.__ModuleLoader__.load({
 
       const clearCooldown = useCallback(async (provider) => {
         try {
-          const res = await fetch('/api/provider-failover/clear-cooldown', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            credentials: 'same-origin',
+          const json = await apiJson('/api/provider-failover/clear-cooldown', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify(provider ? { provider } : {}),
           });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const json = await res.json();
-          if (json?.ok) setData(json);
+          setData(json);
         } catch (e) {
           setError(String(e?.message || e));
         }
@@ -129,17 +439,6 @@ window.__ModuleLoader__.load({
         const id = setInterval(() => load(false), 60_000);
         return () => clearInterval(id);
       }, [load]);
-
-      const btnStyle = {
-        padding: '6px 12px',
-        fontSize: '12px',
-        fontWeight: 600,
-        borderRadius: '8px',
-        border: '1px solid var(--dsw-alias-border-default, rgba(148,163,184,0.4))',
-        background: 'var(--dsw-alias-bg-elevated, #fff)',
-        color: 'var(--dsw-alias-fg-primary, #0f172a)',
-        cursor: 'pointer',
-      };
 
       const q = data?.quotas || {};
       const cc = q.commandcode || [];
@@ -157,119 +456,115 @@ window.__ModuleLoader__.load({
           fontFamily: 'system-ui, -apple-system, sans-serif',
         },
       },
-        // Header
-        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' } },
+        // Header + Tabs
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' } },
           h('div', null,
-            h('div', { style: { fontSize: '18px', fontWeight: 700 } }, '统一额度与自动回退池'),
+            h('div', { style: { fontSize: '18px', fontWeight: 700 } }, '统一额度 · 自动回退 · 团队方案'),
             h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-fg-secondary, #64748b)', marginTop: '4px' } },
-              pick
-                ? `当前自动首选：${pick.label} (${pick.provider}/${pick.model}) · 更新于 ${q.probedAt ? new Date(q.probedAt).toLocaleTimeString() : '-'}`
-                : '正在探测可用线路…'
+              pick ? `当前自动首选：${pick.label} (${pick.provider}/${pick.model})` : '正在探测可用线路…'
             )
           ),
-          h('div', { style: { display: 'flex', gap: '8px' } },
-            h('button', { style: btnStyle, onClick: () => load(true), disabled: loading }, loading ? '刷新中…' : '刷新额度'),
-            h('button', { style: btnStyle, onClick: () => clearCooldown(null) }, '清除全部冷却')
+          h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+            h('button', { style: tab === 'quota' ? primaryBtn : btnStyle, onClick: () => setTab('quota') }, '额度与回退'),
+            h('button', { style: tab === 'team' ? primaryBtn : btnStyle, onClick: () => setTab('team') }, '团队方案 & 批量操作'),
+            tab === 'quota' ? h('button', { style: btnStyle, onClick: () => load(true), disabled: loading }, loading ? '刷新中…' : '刷新额度') : null,
+            tab === 'quota' ? h('button', { style: btnStyle, onClick: () => clearCooldown(null) }, '清除冷却') : null
           )
         ),
 
-        error ? h('div', { style: { padding: '10px 12px', marginBottom: '12px', borderRadius: '8px', background: '#fef2f2', color: '#b91c1c', fontSize: '13px' } }, error) : null,
+        tab === 'team' ? h(TeamTab) : h('div', null,
+          error ? h('div', { style: { padding: '10px 12px', marginBottom: '12px', borderRadius: '8px', background: '#fef2f2', color: '#b91c1c', fontSize: '13px' } }, error) : null,
 
-        // 3 quota cards
-        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px', marginBottom: '16px' } },
-          // CommandCode GOAT
-          h(Card, {
-            title: 'CommandCode GOAT',
-            badge: q.providerExhausted?.commandcode ? '已耗尽' : `${cc.filter((a) => a.ok && !a.exhausted).length}/${cc.length} 可用`,
-            badgeColor: q.providerExhausted?.commandcode ? '#dc2626' : '#16a34a',
-          },
-            cc.length === 0 ? h('div', { style: { fontSize: '12px', color: '#94a3b8' } }, '未检测到账号') :
-            cc.map((a, idx) => h('div', {
-              key: idx,
-              style: { paddingTop: idx ? '10px' : 0, marginTop: idx ? '10px' : 0, borderTop: idx ? '1px dashed rgba(148,163,184,0.3)' : 'none' },
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px', marginBottom: '16px' } },
+            h(Card, {
+              title: 'CommandCode GOAT',
+              badge: q.providerExhausted?.commandcode ? '已耗尽' : `${cc.filter((a) => a.ok && !a.exhausted).length}/${cc.length} 可用`,
+              badgeColor: q.providerExhausted?.commandcode ? '#dc2626' : '#16a34a',
             },
-              h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 600 } },
-                h('span', null, a.label),
-                a.ok ? h('span', { style: { fontSize: '12px', color: '#475569' } }, `月余 $${a.monthlyCredits ?? '-'}`) : h('span', { style: { fontSize: '12px', color: '#dc2626' } }, a.error || '异常')
-              ),
-              a.ok ? h(Bar, { pct: a.fiveHourPct, label: '5 小时窗口', right: `$${a.fiveHourUsed} / $${a.fiveHourCap} (${a.fiveHourPct ?? 0}%)` }) : null,
-              a.ok ? h(Bar, { pct: a.weeklyPct, label: '周窗口', right: `$${a.weeklyUsed} / $${a.weeklyCap} (${a.weeklyPct ?? 0}%)` }) : null
-            ))
-          ),
-
-          // OpenCode Go
-          h(Card, {
-            title: 'OpenCode Go',
-            badge: q.providerExhausted?.['dsh-opencode-go'] ? '全部已满' : `${oc.filter((a) => a.ok && !a.exhausted).length}/${oc.length} 可用`,
-            badgeColor: q.providerExhausted?.['dsh-opencode-go'] ? '#dc2626' : '#16a34a',
-          },
-            oc.length === 0 ? h('div', { style: { fontSize: '12px', color: '#94a3b8' } }, '未检测到账号') :
-            oc.map((a, idx) => h('div', {
-              key: idx,
-              style: { paddingTop: idx ? '10px' : 0, marginTop: idx ? '10px' : 0, borderTop: idx ? '1px dashed rgba(148,163,184,0.3)' : 'none' },
-            },
-              h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 600 } },
-                h('span', null, a.label),
-                a.ok ? h('span', { style: { fontSize: '11px', color: '#64748b' } }, `周重置 ${fmtReset(a.weeklyResetAt)}`) : h('span', { style: { fontSize: '12px', color: '#dc2626' } }, a.error || '异常')
-              ),
-              a.ok ? h(Bar, { pct: a.fiveHourPct, label: '5 小时', right: `${a.fiveHourPct ?? '-'}%` }) : null,
-              a.ok ? h(Bar, { pct: a.weeklyPct, label: '周额度', right: `${a.weeklyPct ?? '-'}%` }) : null,
-              a.ok ? h(Bar, { pct: a.monthlyPct, label: '月额度', right: `${a.monthlyPct ?? '-'}%` }) : null
-            ))
-          ),
-
-          // Antigravity Gemini
-          h(Card, {
-            title: 'Antigravity Gemini',
-            badge: !agy.ok ? '探测失败' : (agy.exhausted ? '已耗尽' : '可用'),
-            badgeColor: !agy.ok ? '#64748b' : (agy.exhausted ? '#dc2626' : (agy.geminiWeeklyRem != null && agy.geminiWeeklyRem < 20 ? '#d97706' : '#16a34a')),
-          },
-            !agy.ok ? h('div', { style: { fontSize: '12px', color: '#dc2626' } }, agy.error || '不可用') :
-            h('div', null,
-              h(Bar, { pct: agy.gemini5hRem, label: `Gemini 5h 剩余 (${fmtReset(agy.gemini5hResetAt)})`, right: `${agy.gemini5hRem ?? '-'}%`, isRemaining: true }),
-              h(Bar, { pct: agy.geminiWeeklyRem, label: `Gemini 周剩余 (${fmtReset(agy.geminiWeeklyResetAt)})`, right: `${agy.geminiWeeklyRem ?? '-'}%`, isRemaining: true }),
-              h(Bar, { pct: agy.thirdPartyWeeklyRem, label: '3p 周剩余', right: `${agy.thirdPartyWeeklyRem ?? '-'}%`, isRemaining: true })
-            )
-          )
-        ),
-
-        // Failover pool status
-        h(Card, { title: '双向自动回退池状态（新对话自动选健康最高优）' },
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
-            (data?.pool || []).map((p) => h('div', {
-              key: p.provider,
-              style: {
-                display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px',
-                padding: '8px 10px', borderRadius: '8px',
-                background: p.healthy ? 'rgba(22,163,74,0.08)' : 'rgba(220,38,38,0.08)',
-                fontSize: '13px',
+              cc.length === 0 ? h('div', { style: { fontSize: '12px', color: '#94a3b8' } }, '未检测到账号') :
+              cc.map((a, idx) => h('div', {
+                key: idx,
+                style: { paddingTop: idx ? '10px' : 0, marginTop: idx ? '10px' : 0, borderTop: idx ? '1px dashed rgba(148,163,184,0.3)' : 'none' },
               },
-            },
-              h('div', null,
-                h('strong', null, `#${p.priority} ${p.label}`),
-                h('span', { style: { color: '#64748b', marginLeft: '8px', fontSize: '12px' } }, `${p.provider}/${p.model}`),
-                pick?.provider === p.provider ? h('span', { style: { marginLeft: '8px', fontSize: '11px', padding: '1px 6px', borderRadius: '999px', background: '#2563eb', color: '#fff' } }, '当前首选') : null
-              ),
-              h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px' } },
-                h('span', { style: { color: p.healthy ? '#15803d' : '#b91c1c', fontWeight: 600 } },
-                  p.healthy ? '健康' : `${p.cooldownReason || '冷却中'}${p.cooldownRemainingSec ? ` (${fmtSec(p.cooldownRemainingSec)})` : ''}`
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 600 } },
+                  h('span', null, a.label),
+                  a.ok ? h('span', { style: { fontSize: '12px', color: '#475569' } }, `月余 $${a.monthlyCredits ?? '-'}`) : h('span', { style: { fontSize: '12px', color: '#dc2626' } }, a.error || '异常')
                 ),
-                !p.healthy && p.cooldownRemainingSec > 0 ? h('button', { style: { ...btnStyle, padding: '2px 8px', fontSize: '11px' }, onClick: () => clearCooldown(p.provider) }, '清冷却') : null
-              )
-            ))
-          )
-        ),
+                a.ok ? h(Bar, { pct: a.fiveHourPct, label: '5 小时窗口', right: `$${a.fiveHourUsed} / $${a.fiveHourCap} (${a.fiveHourPct ?? 0}%)` }) : null,
+                a.ok ? h(Bar, { pct: a.weeklyPct, label: '周窗口', right: `$${a.weeklyUsed} / $${a.weeklyCap} (${a.weeklyPct ?? 0}%)` }) : null
+              ))
+            ),
 
-        // Recent switch events
-        h('div', { style: { marginTop: '14px' } },
-          h(Card, { title: '最近自动切换记录' },
-            (data?.recentEvents || []).length === 0
-              ? h('div', { style: { fontSize: '12px', color: '#64748b' } }, '暂无切换记录（新会话和报错回退会自动记在这里）')
-              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, monospace' } },
-                  (data.recentEvents || []).map((ev, i) => h('div', { key: i, style: { color: 'var(--dsw-alias-fg-secondary, #334155)' } },
-                    `${new Date(ev.at).toLocaleTimeString()} [${ev.kind}] ${ev.from} -> ${ev.to || '-'} (${ev.reason || ''})`
-                  ))
+            h(Card, {
+              title: 'OpenCode Go',
+              badge: q.providerExhausted?.['dsh-opencode-go'] ? '全部已满' : `${oc.filter((a) => a.ok && !a.exhausted).length}/${oc.length} 可用`,
+              badgeColor: q.providerExhausted?.['dsh-opencode-go'] ? '#dc2626' : '#16a34a',
+            },
+              oc.length === 0 ? h('div', { style: { fontSize: '12px', color: '#94a3b8' } }, '未检测到账号') :
+              oc.map((a, idx) => h('div', {
+                key: idx,
+                style: { paddingTop: idx ? '10px' : 0, marginTop: idx ? '10px' : 0, borderTop: idx ? '1px dashed rgba(148,163,184,0.3)' : 'none' },
+              },
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 600 } },
+                  h('span', null, a.label),
+                  a.ok ? h('span', { style: { fontSize: '11px', color: '#64748b' } }, `周重置 ${fmtReset(a.weeklyResetAt)}`) : h('span', { style: { fontSize: '12px', color: '#dc2626' } }, a.error || '异常')
+                ),
+                a.ok ? h(Bar, { pct: a.fiveHourPct, label: '5 小时', right: `${a.fiveHourPct ?? '-'}%` }) : null,
+                a.ok ? h(Bar, { pct: a.weeklyPct, label: '周额度', right: `${a.weeklyPct ?? '-'}%` }) : null,
+                a.ok ? h(Bar, { pct: a.monthlyPct, label: '月额度', right: `${a.monthlyPct ?? '-'}%` }) : null
+              ))
+            ),
+
+            h(Card, {
+              title: 'Antigravity Gemini',
+              badge: !agy.ok ? '探测失败' : (agy.exhausted ? '已耗尽' : '可用'),
+              badgeColor: !agy.ok ? '#64748b' : (agy.exhausted ? '#dc2626' : (agy.geminiWeeklyRem != null && agy.geminiWeeklyRem < 20 ? '#d97706' : '#16a34a')),
+            },
+              !agy.ok ? h('div', { style: { fontSize: '12px', color: '#dc2626' } }, agy.error || '不可用') :
+              h('div', null,
+                h(Bar, { pct: agy.gemini5hRem, label: `Gemini 5h 剩余 (${fmtReset(agy.gemini5hResetAt)})`, right: `${agy.gemini5hRem ?? '-'}%`, isRemaining: true }),
+                h(Bar, { pct: agy.geminiWeeklyRem, label: `Gemini 周剩余 (${fmtReset(agy.geminiWeeklyResetAt)})`, right: `${agy.geminiWeeklyRem ?? '-'}%`, isRemaining: true }),
+                h(Bar, { pct: agy.thirdPartyWeeklyRem, label: '3p 周剩余', right: `${agy.thirdPartyWeeklyRem ?? '-'}%`, isRemaining: true })
+              )
+            )
+          ),
+
+          h(Card, { title: '双向自动回退池状态（新对话自动选健康最高优）' },
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+              (data?.pool || []).map((p) => h('div', {
+                key: p.provider,
+                style: {
+                  display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px',
+                  padding: '8px 10px', borderRadius: '8px',
+                  background: p.healthy ? 'rgba(22,163,74,0.08)' : 'rgba(220,38,38,0.08)',
+                  fontSize: '13px',
+                },
+              },
+                h('div', null,
+                  h('strong', null, `#${p.priority} ${p.label}`),
+                  h('span', { style: { color: '#64748b', marginLeft: '8px', fontSize: '12px' } }, `${p.provider}/${p.model}`),
+                  pick?.provider === p.provider ? h('span', { style: { marginLeft: '8px', fontSize: '11px', padding: '1px 6px', borderRadius: '999px', background: '#2563eb', color: '#fff' } }, '当前首选') : null
+                ),
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px' } },
+                  h('span', { style: { color: p.healthy ? '#15803d' : '#b91c1c', fontWeight: 600 } },
+                    p.healthy ? '健康' : `${p.cooldownReason || '冷却中'}${p.cooldownRemainingSec ? ` (${fmtSec(p.cooldownRemainingSec)})` : ''}`
+                  ),
+                  !p.healthy && p.cooldownRemainingSec > 0 ? h('button', { style: { ...btnStyle, padding: '2px 8px', fontSize: '11px' }, onClick: () => clearCooldown(p.provider) }, '清冷却') : null
                 )
+              ))
+            )
+          ),
+
+          h('div', { style: { marginTop: '14px' } },
+            h(Card, { title: '最近自动切换记录' },
+              (data?.recentEvents || []).length === 0
+                ? h('div', { style: { fontSize: '12px', color: '#64748b' } }, '暂无切换记录')
+                : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, monospace' } },
+                    (data.recentEvents || []).map((ev, i) => h('div', { key: i, style: { color: 'var(--dsw-alias-fg-secondary, #334155)' } },
+                      `${new Date(ev.at).toLocaleTimeString()} [${ev.kind}] ${ev.from} -> ${ev.to || '-'} (${ev.reason || ''})`
+                    ))
+                  )
+            )
           )
         )
       );

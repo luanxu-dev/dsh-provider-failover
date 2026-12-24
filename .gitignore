@@ -1,4 +1,5 @@
 state.json
+team-presets.json
 *.tmp.*
 node_modules/
 .DS_Store
