@@ -1,5 +1,7 @@
 state.json
 team-presets.json
+account-notes.json
+account-profiles.json
 *.tmp.*
 node_modules/
 .DS_Store

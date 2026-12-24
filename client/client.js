@@ -124,6 +124,9 @@ window.__ModuleLoader__.load({
       const [customEffort, setCustomEffort] = useState('high');
       const [preview, setPreview] = useState(null);
       const [newPresetName, setNewPresetName] = useState('');
+      const [newPresetDesc, setNewPresetDesc] = useState('');
+      const [showImport, setShowImport] = useState(false);
+      const [importJson, setImportJson] = useState('');
 
       const loadTeam = useCallback(async () => {
         setLoading(true);
@@ -236,20 +239,56 @@ window.__ModuleLoader__.load({
         finally { setBusy(false); }
       };
 
-      const runSaveSnapshot = async () => {
-        const nm = newPresetName.trim();
-        if (!nm) { setError('请先输入新方案名称'); return; }
+      const runSaveSnapshot = async (overridePreset) => {
+        const nm = (overridePreset?.name || newPresetName).trim();
+        if (!nm) { setError('请先输入新 Profile 名称'); return; }
         setBusy(true); setError(''); setNotice('');
         try {
           await apiJson('/api/provider-failover/team/save-preset', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ name: nm, description: `基于 ${members.length} 名成员当前分布保存的快照`, snapshotCurrent: true }),
+            body: JSON.stringify({
+              id: overridePreset?.id,
+              name: nm,
+              description: (overridePreset?.description || newPresetDesc).trim() || `基于 ${members.length} 名成员当前分布保存的 Profile`,
+              snapshotCurrent: true,
+            }),
           });
-          setNewPresetName('');
-          setNotice(`已保存当前分布为新方案「${nm}」`);
+          if (!overridePreset) { setNewPresetName(''); setNewPresetDesc(''); }
+          setNotice(overridePreset ? `已用当前分布覆盖 Profile「${nm}」` : `已保存当前分布为新 Profile「${nm}」`);
           await loadTeam();
         } catch (e) { setError(String(e?.message || e)); }
         finally { setBusy(false); }
+      };
+
+      const runExportProfile = () => {
+        const payload = { exportedAt: new Date().toISOString(), presets: team?.presets || [], members: members.map((m) => ({ handle: m.handle, model: m.model })) };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = `dsh-team-profiles-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setNotice('已导出团队 Profile JSON');
+      };
+
+      const runImportProfile = async () => {
+        setError(''); setNotice('');
+        try {
+          const parsed = JSON.parse(importJson);
+          const list = Array.isArray(parsed?.presets) ? parsed.presets : (parsed?.name && parsed?.rules ? [parsed] : []);
+          if (list.length === 0) throw new Error('JSON 中未找到有效的 presets 或单个 Profile');
+          let count = 0;
+          for (const p of list) {
+            if (p.builtin) continue;
+            await apiJson('/api/provider-failover/team/save-preset', {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id: p.id, name: p.name, description: p.description, rules: p.rules, requiresHealthy: p.requiresHealthy }),
+            });
+            count++;
+          }
+          setShowImport(false); setImportJson('');
+          setNotice(`已导入 ${count} 个自定义 Profile`);
+          await loadTeam();
+        } catch (e) { setError(String(e?.message || e)); }
       };
 
       const runDeletePreset = async (presetId) => {
@@ -303,9 +342,22 @@ window.__ModuleLoader__.load({
             }, `${k} · ${n} 人`))
           ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
-            h('input', { style: { ...inputStyle, width: '220px' }, placeholder: '新方案名（保存当前分布）', value: newPresetName, onChange: (e) => setNewPresetName(e.target.value) }),
-            h('button', { style: btnStyle, disabled: busy, onClick: runSaveSnapshot }, '保存当前为方案')
-          )
+            h('input', { style: { ...inputStyle, width: '190px' }, placeholder: '新 Profile 名称', value: newPresetName, onChange: (e) => setNewPresetName(e.target.value) }),
+            h('input', { style: { ...inputStyle, width: '220px' }, placeholder: '备注/说明（可选）', value: newPresetDesc, onChange: (e) => setNewPresetDesc(e.target.value) }),
+            h('button', { style: primaryBtn, disabled: busy, onClick: () => runSaveSnapshot(null) }, '保存当前为 Profile'),
+            h('button', { style: btnStyle, onClick: runExportProfile }, '导出 JSON'),
+            h('button', { style: btnStyle, onClick: () => setShowImport(!showImport) }, showImport ? '收起导入' : '导入 JSON')
+          ),
+          showImport ? h('div', { style: { marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' } },
+            h('textarea', {
+              rows: 4,
+              style: { ...inputStyle, width: '100%', boxSizing: 'border-box', fontFamily: 'ui-monospace, SFMono-Regular, monospace' },
+              placeholder: '粘贴导出的 JSON Profile 内容…',
+              value: importJson,
+              onChange: (e) => setImportJson(e.target.value),
+            }),
+            h('div', null, h('button', { style: primaryBtn, disabled: busy, onClick: runImportProfile }, '确认导入'))
+          ) : null
         ),
 
         error ? h('div', { style: { padding: '10px 12px', borderRadius: '8px', background: '#fef2f2', color: '#b91c1c', fontSize: '13px' } }, error) : null,
@@ -346,6 +398,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
               h('button', { style: btnStyle, disabled: busy, onClick: () => runPreviewPreset(p) }, '预览变更'),
               h('button', { style: primaryBtn, disabled: busy, onClick: () => runApplyPreset(p.id, p.name) }, '一键应用'),
+              !p.builtin ? h('button', { style: btnStyle, disabled: busy, onClick: () => runSaveSnapshot(p) }, '覆盖保存') : null,
               !p.builtin ? h('button', { style: dangerBtn, disabled: busy, onClick: () => runDeletePreset(p.id) }, '删除') : null
             )
           ))
@@ -399,6 +452,303 @@ window.__ModuleLoader__.load({
               h('span', { style: { fontFamily: 'ui-monospace, SFMono-Regular, monospace', fontSize: '11px', color: 'var(--dsw-alias-fg-secondary, #475569)', whiteSpace: 'nowrap' } }, fmtModel(m.model))
             ))
           )
+        )
+      );
+    }
+
+    function AccountCard({ acc, provider, onChanged }) {
+      const [label, setLabel] = useState(acc.label || '');
+      const [enabled, setEnabled] = useState(acc.enabled !== false);
+      const [apiKey, setApiKey] = useState(acc.apiKey || '');
+      const [note, setNote] = useState(acc.note || '');
+      const [busy, setBusy] = useState(false);
+      const [msg, setMsg] = useState('');
+      const [err, setErr] = useState('');
+      const [testRes, setTestRes] = useState('');
+      const [confirmDel, setConfirmDel] = useState(false);
+
+      useEffect(() => {
+        setLabel(acc.label || '');
+        setEnabled(acc.enabled !== false);
+        setApiKey(acc.apiKey || '');
+        setNote(acc.note || '');
+      }, [acc.apiKeyEnv, acc.label, acc.enabled, acc.apiKey, acc.note]);
+
+      const inputStyle = {
+        padding: '6px 10px', fontSize: '12px', borderRadius: '8px', boxSizing: 'border-box',
+        border: '1px solid var(--dsw-alias-border-default, rgba(148,163,184,0.4))',
+        background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'var(--dsw-alias-fg-primary, #0f172a)',
+      };
+
+      const save = async () => {
+        setBusy(true); setMsg(''); setErr('');
+        try {
+          const d = await apiJson('/api/provider-failover/accounts/save', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ provider, apiKeyEnv: acc.apiKeyEnv, label, enabled, apiKey, note }),
+          });
+          const parts = ['已保存'];
+          if (d.keyUpdated) parts.push(d.hotReloaded ? 'Key 已热更新' : 'Key 已写入文件');
+          if (d.restartRecommended) parts.push('名称/启停变更需重启 dsh-web 生效');
+          setMsg(parts.join(' · '));
+          onChanged?.();
+        } catch (e) { setErr(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const test = async () => {
+        setBusy(true); setTestRes(''); setErr('');
+        try {
+          const d = await apiJson('/api/provider-failover/accounts/test', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ provider, apiKeyEnv: acc.apiKeyEnv, apiKey }),
+          });
+          if (!d.ok) setTestRes(`失败：${d.error || '未知错误'}`);
+          else if (provider === 'commandcode') setTestRes(`可用 · 5h $${d.fiveHourUsed}/$${d.fiveHourCap} (${d.fiveHourPct ?? 0}%) · 周 $${d.weeklyUsed}/$${d.weeklyCap} (${d.weeklyPct ?? 0}%) · 月余 $${d.monthlyCredits ?? '-'}`);
+          else setTestRes(`可用 · 5h ${d.fiveHourPct ?? '-'}% · 周 ${d.weeklyPct ?? '-'}% · 月 ${d.monthlyPct ?? '-'}%${d.exhausted ? '（已达上限）' : ''}`);
+        } catch (e) { setErr(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const del = async (deleteKey) => {
+        setBusy(true); setErr(''); setMsg('');
+        try {
+          await apiJson('/api/provider-failover/accounts/delete', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ provider, apiKeyEnv: acc.apiKeyEnv, deleteKey }),
+          });
+          setConfirmDel(false);
+          onChanged?.();
+        } catch (e) { setErr(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const copyKey = () => {
+        if (!apiKey) return;
+        navigator.clipboard?.writeText(apiKey).then(() => setMsg('已复制 Key')).catch(() => setErr('复制失败'));
+      };
+
+      return h(Card, {
+        title: label || acc.apiKeyEnv,
+        badge: acc.isPrimary ? '主账号' : (enabled ? '启用' : '已停用'),
+        badgeColor: acc.isPrimary ? '#2563eb' : (enabled ? '#16a34a' : '#64748b'),
+      },
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
+            h('label', { style: { fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' } },
+              '名称',
+              h('input', { style: { ...inputStyle, width: '180px' }, value: label, disabled: acc.isPrimary, onChange: (e) => setLabel(e.target.value) })
+            ),
+            h('label', { style: { fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: acc.isPrimary ? 'default' : 'pointer' } },
+              h('input', { type: 'checkbox', checked: enabled, disabled: acc.isPrimary, onChange: (e) => setEnabled(e.target.checked) }),
+              '启用'
+            ),
+            h('span', { style: { fontSize: '11px', fontFamily: 'ui-monospace, SFMono-Regular, monospace', color: '#64748b', wordBreak: 'break-all' } }, acc.apiKeyEnv)
+          ),
+          h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: '12px', minWidth: '52px', color: 'var(--dsw-alias-fg-secondary, #475569)' } }, 'API Key'),
+            h('input', {
+              type: 'text',
+              spellCheck: false,
+              autoComplete: 'off',
+              style: { ...inputStyle, flex: '1 1 260px', fontFamily: 'ui-monospace, SFMono-Regular, monospace' },
+              value: apiKey,
+              placeholder: '粘贴明文 API Key',
+              onChange: (e) => setApiKey(e.target.value),
+            }),
+            h('button', { style: btnStyle, type: 'button', onClick: copyKey }, '复制')
+          ),
+          h('div', { style: { display: 'flex', gap: '6px', alignItems: 'flex-start', flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: '12px', minWidth: '52px', paddingTop: '6px', color: 'var(--dsw-alias-fg-secondary, #475569)' } }, '备注'),
+            h('textarea', {
+              rows: 2,
+              style: { ...inputStyle, flex: '1 1 260px', resize: 'vertical' },
+              value: note,
+              placeholder: '例如：到期时间 / 所属邮箱 / 月额度说明 / 用途备注',
+              onChange: (e) => setNote(e.target.value),
+            })
+          ),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' } },
+            h('button', { style: primaryBtn, disabled: busy, onClick: save }, busy ? '处理中…' : '保存'),
+            h('button', { style: btnStyle, disabled: busy, onClick: test }, '测活/查额度'),
+            !acc.isPrimary && !confirmDel ? h('button', { style: dangerBtn, disabled: busy, onClick: () => setConfirmDel(true) }, '删除') : null,
+            confirmDel ? h('span', { style: { display: 'inline-flex', gap: '6px', alignItems: 'center', fontSize: '12px' } },
+              '确认删除？',
+              h('button', { style: dangerBtn, disabled: busy, onClick: () => del(false) }, '仅删配置'),
+              h('button', { style: { ...dangerBtn, background: '#dc2626', color: '#fff' }, disabled: busy, onClick: () => del(true) }, '连 Key 一起删'),
+              h('button', { style: btnStyle, onClick: () => setConfirmDel(false) }, '取消')
+            ) : null
+          ),
+          testRes ? h('div', { style: { fontSize: '12px', color: testRes.startsWith('可用') ? '#15803d' : '#b91c1c', fontFamily: 'ui-monospace, SFMono-Regular, monospace' } }, testRes) : null,
+          msg ? h('div', { style: { fontSize: '12px', color: '#15803d' } }, msg) : null,
+          err ? h('div', { style: { fontSize: '12px', color: '#b91c1c' } }, err) : null
+        )
+      );
+    }
+
+    function AccountsTab({ onQuotaRefresh }) {
+      const [data, setData] = useState(null);
+      const [profiles, setProfiles] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [error, setError] = useState('');
+      const [notice, setNotice] = useState('');
+      const [showAdd, setShowAdd] = useState(false);
+      const [addProv, setAddProv] = useState('opencode-go');
+      const [addLabel, setAddLabel] = useState('');
+      const [addKey, setAddKey] = useState('');
+      const [addNote, setAddNote] = useState('');
+      const [addEnabled, setAddEnabled] = useState(true);
+      const [profName, setProfName] = useState('');
+      const [profNote, setProfNote] = useState('');
+      const [busy, setBusy] = useState(false);
+
+      const loadAll = useCallback(async () => {
+        setLoading(true); setError('');
+        try {
+          const [a, p] = await Promise.all([
+            apiJson('/api/provider-failover/accounts'),
+            apiJson('/api/provider-failover/accounts/profiles'),
+          ]);
+          setData(a);
+          setProfiles(p.profiles || []);
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setLoading(false); }
+      }, []);
+
+      useEffect(() => { loadAll(); }, [loadAll]);
+
+      const inputStyle = {
+        padding: '6px 10px', fontSize: '12px', borderRadius: '8px', boxSizing: 'border-box',
+        border: '1px solid var(--dsw-alias-border-default, rgba(148,163,184,0.4))',
+        background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'var(--dsw-alias-fg-primary, #0f172a)',
+      };
+
+      const runAdd = async () => {
+        if (!addLabel.trim() || !addKey.trim()) { setError('请填写账号名称和明文 API Key'); return; }
+        setBusy(true); setError(''); setNotice('');
+        try {
+          await apiJson('/api/provider-failover/accounts/add', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ provider: addProv, label: addLabel.trim(), apiKey: addKey.trim(), note: addNote.trim(), enabled: addEnabled }),
+          });
+          setAddLabel(''); setAddKey(''); setAddNote(''); setShowAdd(false);
+          setNotice('已新增账号并写入凭据；重启 dsh-web 后即可参与路由。');
+          await loadAll();
+          onQuotaRefresh?.();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const runSaveProfile = async (override) => {
+        const nm = (override?.name || profName).trim();
+        if (!nm) { setError('请输入要保存的 Profile 名称'); return; }
+        setBusy(true); setError(''); setNotice('');
+        try {
+          const d = await apiJson('/api/provider-failover/accounts/profiles/save', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: override?.id, name: nm, note: override?.note ?? profNote.trim() }),
+          });
+          if (!override) { setProfName(''); setProfNote(''); }
+          setNotice(d.overwritten ? `已覆盖保存账号 Profile「${nm}」` : `已保存账号 Profile「${nm}」（含当前明文 Key、启停与备注）`);
+          await loadAll();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const runApplyProfile = async (prof) => {
+        setBusy(true); setError(''); setNotice('');
+        try {
+          const d = await apiJson('/api/provider-failover/accounts/profiles/apply', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: prof.id }),
+          });
+          setNotice(`已恢复账号 Profile「${prof.name}」（${d.updated} 个账号）${d.restartRecommended ? '，启停/名称变化需重启 dsh-web 生效' : '，Key 已热更新'}`);
+          await loadAll();
+          onQuotaRefresh?.();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const runDeleteProfile = async (id) => {
+        setBusy(true); setError('');
+        try {
+          await apiJson('/api/provider-failover/accounts/profiles/delete', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id }),
+          });
+          await loadAll();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
+      const oc = data?.opencodeGo || [];
+      const cc = data?.commandcode || [];
+
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+        h('div', { style: { padding: '10px 12px', borderRadius: '8px', background: 'rgba(217,119,6,0.1)', color: '#92400e', fontSize: '12px', lineHeight: 1.5 } },
+          '明文管理提示：此接口受 DSH 鉴权保护（no-store），仅在当前已登录会话中展示和修改明文 Key；修改 Key 会通过 credentials 服务热更新，新增/删除/启停变更需重启 dsh-web 生效。备注与账号 Profile 均仅保存在本地 0600 文件中，不进 git。'
+        ),
+        error ? h('div', { style: { padding: '10px 12px', borderRadius: '8px', background: '#fef2f2', color: '#b91c1c', fontSize: '13px' } }, error) : null,
+        notice ? h('div', { style: { padding: '10px 12px', borderRadius: '8px', background: '#f0fdf4', color: '#15803d', fontSize: '13px' } }, notice) : null,
+
+        // Profiles bar
+        h(Card, {
+          title: `账号 Profile 快照（${profiles.length}）`,
+          extra: h('div', { style: { display: 'flex', gap: '6px' } },
+            h('button', { style: btnStyle, onClick: () => setShowAdd(!showAdd) }, showAdd ? '收起新增' : '+ 新增账号'),
+            h('button', { style: btnStyle, disabled: loading, onClick: loadAll }, loading ? '加载中…' : '刷新')
+          ),
+        },
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: profiles.length ? '10px' : 0 } },
+            h('input', { style: { ...inputStyle, width: '180px' }, placeholder: 'Profile 名称（如 12月主力）', value: profName, onChange: (e) => setProfName(e.target.value) }),
+            h('input', { style: { ...inputStyle, width: '220px' }, placeholder: '备注（可选）', value: profNote, onChange: (e) => setProfNote(e.target.value) }),
+            h('button', { style: primaryBtn, disabled: busy, onClick: () => runSaveProfile(null) }, '保存当前账号 Profile')
+          ),
+          profiles.length > 0 ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '8px' } },
+            profiles.map((p) => h('div', {
+              key: p.id,
+              style: { border: '1px solid rgba(148,163,184,0.28)', borderRadius: '8px', padding: '10px', fontSize: '12px' },
+            },
+              h('div', { style: { fontWeight: 700, marginBottom: '4px' } }, p.name),
+              h('div', { style: { color: '#64748b', marginBottom: '4px' } }, `OC ${p.opencodeCount} · CC ${p.commandcodeCount}（启用 ${p.enabledCount}）`),
+              p.note ? h('div', { style: { color: '#475569', marginBottom: '6px' } }, p.note) : null,
+              h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+                h('button', { style: primaryBtn, disabled: busy, onClick: () => runApplyProfile(p) }, '一键应用'),
+                h('button', { style: btnStyle, disabled: busy, onClick: () => runSaveProfile(p) }, '覆盖保存'),
+                h('button', { style: dangerBtn, disabled: busy, onClick: () => runDeleteProfile(p.id) }, '删除')
+              )
+            ))
+          ) : null
+        ),
+
+        // Add account form
+        showAdd ? h(Card, { title: '新增账号' },
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
+              h('select', { style: inputStyle, value: addProv, onChange: (e) => setAddProv(e.target.value) },
+                h('option', { value: 'opencode-go' }, 'OpenCode Go'),
+                h('option', { value: 'commandcode' }, 'CommandCode GOAT')
+              ),
+              h('input', { style: { ...inputStyle, width: '200px' }, placeholder: '账号名称/邮箱', value: addLabel, onChange: (e) => setAddLabel(e.target.value) }),
+              h('label', { style: { fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                h('input', { type: 'checkbox', checked: addEnabled, onChange: (e) => setAddEnabled(e.target.checked) }),
+                '立即启用'
+              )
+            ),
+            h('input', { type: 'text', spellCheck: false, style: { ...inputStyle, fontFamily: 'ui-monospace, SFMono-Regular, monospace' }, placeholder: '明文 API Key', value: addKey, onChange: (e) => setAddKey(e.target.value) }),
+            h('input', { style: inputStyle, placeholder: '备注（可选）', value: addNote, onChange: (e) => setAddNote(e.target.value) }),
+            h('div', null, h('button', { style: primaryBtn, disabled: busy, onClick: runAdd }, '确认新增'))
+          )
+        ) : null,
+
+        h('div', { style: { fontSize: '14px', fontWeight: 700, marginTop: '4px' } }, `OpenCode Go（共 ${oc.length} 个账号）`),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '12px' } },
+          oc.map((acc) => h(AccountCard, { key: acc.apiKeyEnv, acc, provider: 'opencode-go', onChanged: () => { loadAll(); onQuotaRefresh?.(); } }))
+        ),
+
+        h('div', { style: { fontSize: '14px', fontWeight: 700, marginTop: '4px' } }, `CommandCode GOAT（共 ${cc.length} 个账号）`),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '12px' } },
+          cc.map((acc) => h(AccountCard, { key: acc.apiKeyEnv, acc, provider: 'commandcode', onChanged: () => { loadAll(); onQuotaRefresh?.(); } }))
         )
       );
     }
@@ -467,29 +817,31 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
             h('button', { style: tab === 'quota' ? primaryBtn : btnStyle, onClick: () => setTab('quota') }, '额度与回退'),
             h('button', { style: tab === 'team' ? primaryBtn : btnStyle, onClick: () => setTab('team') }, '团队方案 & 批量操作'),
+            h('button', { style: tab === 'accounts' ? primaryBtn : btnStyle, onClick: () => setTab('accounts') }, '账号 & 密钥'),
             tab === 'quota' ? h('button', { style: btnStyle, onClick: () => load(true), disabled: loading }, loading ? '刷新中…' : '刷新额度') : null,
             tab === 'quota' ? h('button', { style: btnStyle, onClick: () => clearCooldown(null) }, '清除冷却') : null
           )
         ),
 
-        tab === 'team' ? h(TeamTab) : h('div', null,
+        tab === 'accounts' ? h(AccountsTab, { onQuotaRefresh: () => load(true) }) : tab === 'team' ? h(TeamTab) : h('div', null,
           error ? h('div', { style: { padding: '10px 12px', marginBottom: '12px', borderRadius: '8px', background: '#fef2f2', color: '#b91c1c', fontSize: '13px' } }, error) : null,
 
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px', marginBottom: '16px' } },
             h(Card, {
               title: 'CommandCode GOAT',
-              badge: q.providerExhausted?.commandcode ? '已耗尽' : `${cc.filter((a) => a.ok && !a.exhausted).length}/${cc.length} 可用`,
+              badge: q.providerExhausted?.commandcode ? '已耗尽' : `${cc.filter((a) => a.enabled !== false && a.ok && !a.exhausted).length}/${cc.filter((a) => a.enabled !== false).length} 可用`,
               badgeColor: q.providerExhausted?.commandcode ? '#dc2626' : '#16a34a',
             },
               cc.length === 0 ? h('div', { style: { fontSize: '12px', color: '#94a3b8' } }, '未检测到账号') :
               cc.map((a, idx) => h('div', {
                 key: idx,
-                style: { paddingTop: idx ? '10px' : 0, marginTop: idx ? '10px' : 0, borderTop: idx ? '1px dashed rgba(148,163,184,0.3)' : 'none' },
+                style: { paddingTop: idx ? '10px' : 0, marginTop: idx ? '10px' : 0, borderTop: idx ? '1px dashed rgba(148,163,184,0.3)' : 'none', opacity: a.enabled === false ? 0.6 : 1 },
               },
-                h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 600 } },
-                  h('span', null, a.label),
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 600, gap: '6px' } },
+                  h('span', null, a.label, a.enabled === false ? h('span', { style: { marginLeft: '6px', fontSize: '10px', padding: '1px 6px', borderRadius: '999px', background: '#94a3b8', color: '#fff' } }, '已停用') : null),
                   a.ok ? h('span', { style: { fontSize: '12px', color: '#475569' } }, `月余 $${a.monthlyCredits ?? '-'}`) : h('span', { style: { fontSize: '12px', color: '#dc2626' } }, a.error || '异常')
                 ),
+                a.note ? h('div', { style: { fontSize: '11px', color: '#64748b', marginTop: '2px' } }, `备注：${a.note}`) : null,
                 a.ok ? h(Bar, { pct: a.fiveHourPct, label: '5 小时窗口', right: `$${a.fiveHourUsed} / $${a.fiveHourCap} (${a.fiveHourPct ?? 0}%)` }) : null,
                 a.ok ? h(Bar, { pct: a.weeklyPct, label: '周窗口', right: `$${a.weeklyUsed} / $${a.weeklyCap} (${a.weeklyPct ?? 0}%)` }) : null
               ))
@@ -497,18 +849,19 @@ window.__ModuleLoader__.load({
 
             h(Card, {
               title: 'OpenCode Go',
-              badge: q.providerExhausted?.['dsh-opencode-go'] ? '全部已满' : `${oc.filter((a) => a.ok && !a.exhausted).length}/${oc.length} 可用`,
+              badge: q.providerExhausted?.['dsh-opencode-go'] ? '全部已满' : `${oc.filter((a) => a.enabled !== false && a.ok && !a.exhausted).length}/${oc.filter((a) => a.enabled !== false).length} 启用可用`,
               badgeColor: q.providerExhausted?.['dsh-opencode-go'] ? '#dc2626' : '#16a34a',
             },
               oc.length === 0 ? h('div', { style: { fontSize: '12px', color: '#94a3b8' } }, '未检测到账号') :
               oc.map((a, idx) => h('div', {
                 key: idx,
-                style: { paddingTop: idx ? '10px' : 0, marginTop: idx ? '10px' : 0, borderTop: idx ? '1px dashed rgba(148,163,184,0.3)' : 'none' },
+                style: { paddingTop: idx ? '10px' : 0, marginTop: idx ? '10px' : 0, borderTop: idx ? '1px dashed rgba(148,163,184,0.3)' : 'none', opacity: a.enabled === false ? 0.65 : 1 },
               },
-                h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 600 } },
-                  h('span', null, a.label),
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 600, gap: '6px' } },
+                  h('span', null, a.label, a.enabled === false ? h('span', { style: { marginLeft: '6px', fontSize: '10px', padding: '1px 6px', borderRadius: '999px', background: '#94a3b8', color: '#fff' } }, '已停用') : null),
                   a.ok ? h('span', { style: { fontSize: '11px', color: '#64748b' } }, `周重置 ${fmtReset(a.weeklyResetAt)}`) : h('span', { style: { fontSize: '12px', color: '#dc2626' } }, a.error || '异常')
                 ),
+                a.note ? h('div', { style: { fontSize: '11px', color: '#64748b', marginTop: '2px' } }, `备注：${a.note}`) : null,
                 a.ok ? h(Bar, { pct: a.fiveHourPct, label: '5 小时', right: `${a.fiveHourPct ?? '-'}%` }) : null,
                 a.ok ? h(Bar, { pct: a.weeklyPct, label: '周额度', right: `${a.weeklyPct ?? '-'}%` }) : null,
                 a.ok ? h(Bar, { pct: a.monthlyPct, label: '月额度', right: `${a.monthlyPct ?? '-'}%` }) : null
