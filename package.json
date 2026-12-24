@@ -1,0 +1,25 @@
+{
+  "name": "dsh-provider-failover",
+  "version": "0.2.0",
+  "description": "Local bidirectional provider failover + unified quota panel for DeepSeek Harness (CommandCode GOAT, OpenCode Go, Antigravity Gemini). Auto-picks the healthiest provider so you never manually juggle accounts.",
+  "type": "module",
+  "main": "lib/index.js",
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout"
+      ],
+      "platform": "web"
+    }
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  }
+}

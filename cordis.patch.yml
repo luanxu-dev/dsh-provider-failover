@@ -1,0 +1,20 @@
+- insert:
+    - id: provider-failover
+      name: dsh-provider-failover
+      config:
+        enabled: true
+        transientFailureThreshold: 2
+        stickyAffinity: true
+        autoSelectDefault: true
+        pool:
+          - provider: commandcode
+            model: deepseek/deepseek-v4.1-flash
+            reasoningEffort: high
+            label: CommandCode GOAT
+          - provider: dsh-opencode-go
+            model: deepseek-v4.1-flash
+            reasoningEffort: high
+            label: OpenCode Go
+          - provider: antigravity-helium
+            model: gemini-helium-high
+            label: Antigravity Gemini Helium
