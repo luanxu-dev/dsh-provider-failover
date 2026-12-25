@@ -686,7 +686,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
         h('div', { style: { padding: '10px 12px', borderRadius: '8px', background: 'rgba(217,119,6,0.1)', color: '#92400e', fontSize: '12px', lineHeight: 1.5 } },
-          '明文管理提示：此接口受 DSH 鉴权保护（no-store），仅在当前已登录会话中展示和修改明文 Key；修改 Key 会通过 credentials 服务热更新，新增/删除/启停变更需重启 dsh-web 生效。备注与账号 Profile 均仅保存在本地 0600 文件中，不进 git。'
+          `明文管理提示：此接口受 DSH 鉴权保护（no-store），仅在当前已登录会话中展示和修改明文 Key；修改 Key 会通过 credentials 服务热更新，新增/删除/启停变更需重启 dsh 生效。备注与账号 Profile 均仅保存在本地 0600 文件中，不进 git。${data?.patchPath ? `（当前配置文件：${data.patchPath}）` : ''}`
         ),
         error ? h('div', { style: { padding: '10px 12px', borderRadius: '8px', background: '#fef2f2', color: '#b91c1c', fontSize: '13px' } }, error) : null,
         notice ? h('div', { style: { padding: '10px 12px', borderRadius: '8px', background: '#f0fdf4', color: '#15803d', fontSize: '13px' } }, notice) : null,
@@ -829,8 +829,8 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px', marginBottom: '16px' } },
             h(Card, {
               title: 'CommandCode GOAT',
-              badge: q.providerExhausted?.commandcode ? '已耗尽' : `${cc.filter((a) => a.enabled !== false && a.ok && !a.exhausted).length}/${cc.filter((a) => a.enabled !== false).length} 可用`,
-              badgeColor: q.providerExhausted?.commandcode ? '#dc2626' : '#16a34a',
+              badge: cc.length === 0 ? '未配置' : (q.providerExhausted?.commandcode ? '已耗尽' : `${cc.filter((a) => a.enabled !== false && a.ok && !a.exhausted).length}/${cc.filter((a) => a.enabled !== false).length} 可用`),
+              badgeColor: cc.length === 0 ? '#64748b' : (q.providerExhausted?.commandcode ? '#dc2626' : '#16a34a'),
             },
               cc.length === 0 ? h('div', { style: { fontSize: '12px', color: '#94a3b8' } }, '未检测到账号') :
               cc.map((a, idx) => h('div', {
@@ -849,8 +849,8 @@ window.__ModuleLoader__.load({
 
             h(Card, {
               title: 'OpenCode Go',
-              badge: q.providerExhausted?.['dsh-opencode-go'] ? '全部已满' : `${oc.filter((a) => a.enabled !== false && a.ok && !a.exhausted).length}/${oc.filter((a) => a.enabled !== false).length} 启用可用`,
-              badgeColor: q.providerExhausted?.['dsh-opencode-go'] ? '#dc2626' : '#16a34a',
+              badge: oc.length === 0 ? '未配置' : (q.providerExhausted?.['dsh-opencode-go'] ? '全部已满' : `${oc.filter((a) => a.enabled !== false && a.ok && !a.exhausted).length}/${oc.filter((a) => a.enabled !== false).length} 启用可用`),
+              badgeColor: oc.length === 0 ? '#64748b' : (q.providerExhausted?.['dsh-opencode-go'] ? '#dc2626' : '#16a34a'),
             },
               oc.length === 0 ? h('div', { style: { fontSize: '12px', color: '#94a3b8' } }, '未检测到账号') :
               oc.map((a, idx) => h('div', {
@@ -870,10 +870,12 @@ window.__ModuleLoader__.load({
 
             h(Card, {
               title: 'Antigravity Gemini',
-              badge: !agy.ok ? '探测失败' : (agy.exhausted ? '已耗尽' : '可用'),
+              badge: !agy.ok ? (agy.error === 'missing_bridge_token' ? '未接入（可选）' : '探测失败') : (agy.exhausted ? '已耗尽' : '可用'),
               badgeColor: !agy.ok ? '#64748b' : (agy.exhausted ? '#dc2626' : (agy.geminiWeeklyRem != null && agy.geminiWeeklyRem < 20 ? '#d97706' : '#16a34a')),
             },
-              !agy.ok ? h('div', { style: { fontSize: '12px', color: '#dc2626' } }, agy.error || '不可用') :
+              !agy.ok ? h('div', { style: { fontSize: '12px', color: agy.error === 'missing_bridge_token' ? '#64748b' : '#dc2626' } },
+                agy.error === 'missing_bridge_token' ? '未检测到本地 Antigravity 额度桥接（可忽略，不影响其他两家）' : (agy.error || '不可用')
+              ) :
               h('div', null,
                 h(Bar, { pct: agy.gemini5hRem, label: `Gemini 5h 剩余 (${fmtReset(agy.gemini5hResetAt)})`, right: `${agy.gemini5hRem ?? '-'}%`, isRemaining: true }),
                 h(Bar, { pct: agy.geminiWeeklyRem, label: `Gemini 周剩余 (${fmtReset(agy.geminiWeeklyResetAt)})`, right: `${agy.geminiWeeklyRem ?? '-'}%`, isRemaining: true }),
