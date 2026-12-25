@@ -14,8 +14,8 @@ Zero-dependency local plugin for [DeepSeek Harness (DSH)](https://github.com/dee
   - **Context overflow is never failed over** (leaves compaction to handle it).
 - **Sticky session affinity**: preserves prefix cache hit rate while the pinned provider stays healthy.
 - **Team Model Presets & Batch Operations (`v0.3.0`)**: manage every role's model from the **「团队方案 & 批量操作」** tab inside the sidebar `额度` panel:
-  - Built-in & custom presets (e.g. primary `GOAT + Helium`, `Helium` expired → all `GOAT`, `GOAT` expired → `OpenCode Go + Helium`, both expired → all `Helium`).
-  - Save the current team layout as a custom preset, preview diffs before applying, and **1-click rollback** via automatic pre-apply snapshots.
+  - Built-in & custom presets (e.g. **targeted partial preset `仅设顶级大脑 → Carbon High`** that only switches `chief` / `strategist` / `architect` / `analyst` roles without touching PM / Builder / Reviewer; plus full-team presets `GOAT + Helium`, `Helium` expired → all `GOAT`, `GOAT` expired → `OpenCode Go + Helium`, both expired → all `Helium`).
+  - Save the current team layout as a full Profile OR **save checked roles + target model as a targeted partial setting (`存为局部设置`)**, preview diffs before applying, and **1-click rollback** via automatic pre-apply snapshots.
   - Optional **auto-switch** watcher (disabled by default; checks every 60s with configurable cooldown).
   - **Batch operations**: checkbox table with search, workspace filter, quick-select buttons (PM / Builder / Reviewer & Architect / by current provider), preview diff, and bulk update through DSH's native `agentTeam.updateMember` host API.
 - **Account & Key Management with Notes & Profiles (`v0.4.0`)**: manage every OpenCode Go & CommandCode account (including disabled ones like exhausted accounts) inside the **「账号 & 密钥」** tab:

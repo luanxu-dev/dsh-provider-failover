@@ -315,6 +315,32 @@ window.__ModuleLoader__.load({
         } catch (e) { setError(String(e?.message || e)); }
       };
 
+      const runSaveSelectedPartial = async () => {
+        const model = resolvedTarget();
+        if (selected.size === 0 || !model) { setError('请先勾选角色并选择目标模型'); return; }
+        const nm = (newPresetName.trim() || window.prompt('输入局部设置名称（点击时仅改所选角色）', `仅设所选 ${selected.size} 人 → ${model.model}`) || '').trim();
+        if (!nm) return;
+        setBusy(true); setError(''); setNotice('');
+        try {
+          const pickedHandles = members.filter((m) => selected.has(m.memberId)).map((m) => `@${m.handle}`).join(', ');
+          await apiJson('/api/provider-failover/team/save-preset', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              name: nm,
+              description: `局部设置（仅修改 ${selected.size} 人：${pickedHandles.slice(0, 90)}${pickedHandles.length > 90 ? '…' : ''}）→ ${fmtModel(model)}`,
+              snapshotCurrent: true,
+              memberIds: [...selected],
+              model,
+              partial: true,
+            }),
+          });
+          setNewPresetName('');
+          setNotice(`已保存局部设置「${nm}」（点击时只修改这 ${selected.size} 个角色）`);
+          await loadTeam();
+        } catch (e) { setError(String(e?.message || e)); }
+        finally { setBusy(false); }
+      };
+
       const summary = team?.summary || {};
       const inputStyle = {
         padding: '6px 10px', fontSize: '12px', borderRadius: '8px',
@@ -391,13 +417,13 @@ window.__ModuleLoader__.load({
           (team?.presets || []).map((p) => h(Card, {
             key: p.id,
             title: p.name,
-            badge: team?.autoSwitch?.activePresetId === p.id ? '当前激活' : (p.builtin ? '内置' : '自定义'),
-            badgeColor: team?.autoSwitch?.activePresetId === p.id ? '#16a34a' : '#64748b',
+            badge: p.partial ? '局部设置（仅匹配角色）' : (team?.autoSwitch?.activePresetId === p.id ? '当前激活' : (p.builtin ? '内置' : '自定义')),
+            badgeColor: p.partial ? '#7c3aed' : (team?.autoSwitch?.activePresetId === p.id ? '#16a34a' : '#64748b'),
           },
             h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-fg-secondary, #475569)', marginBottom: '10px', lineHeight: 1.5 } }, p.description || ''),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
               h('button', { style: btnStyle, disabled: busy, onClick: () => runPreviewPreset(p) }, '预览变更'),
-              h('button', { style: primaryBtn, disabled: busy, onClick: () => runApplyPreset(p.id, p.name) }, '一键应用'),
+              h('button', { style: p.partial ? { ...primaryBtn, background: '#7c3aed', borderColor: '#7c3aed' } : primaryBtn, disabled: busy, onClick: () => runApplyPreset(p.id, p.name) }, p.partial ? '仅设置这些角色' : '一键应用'),
               !p.builtin ? h('button', { style: btnStyle, disabled: busy, onClick: () => runSaveSnapshot(p) }, '覆盖保存') : null,
               !p.builtin ? h('button', { style: dangerBtn, disabled: busy, onClick: () => runDeletePreset(p.id) }, '删除') : null
             )
@@ -410,9 +436,11 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' } },
             h('button', { style: btnStyle, onClick: () => setSelected(new Set(filteredMembers.map((m) => m.memberId))) }, '全选当前'),
             h('button', { style: btnStyle, onClick: () => setSelected(new Set()) }, '清空'),
-            h('button', { style: btnStyle, onClick: () => selectBy((m) => m.handle.endsWith('-pm') || m.handle === 'chief') }, '仅选 PM'),
+            h('button', { style: { ...btnStyle, borderColor: '#7c3aed', color: '#6d28d9' }, onClick: () => selectBy((m) => m.handle === 'chief' || /-(strategist|architect|analyst|planner|director)/.test(m.handle)) }, '仅选顶级大脑'),
+            h('button', { style: btnStyle, onClick: () => selectBy((m) => m.handle.endsWith('-pm')) }, '仅选 PM'),
             h('button', { style: btnStyle, onClick: () => selectBy((m) => m.handle.includes('builder')) }, '仅选 Builder'),
-            h('button', { style: btnStyle, onClick: () => selectBy((m) => /reviewer|architect|strategist/.test(m.handle)) }, '仅选审查/架构'),
+            h('button', { style: btnStyle, onClick: () => selectBy((m) => m.handle.includes('reviewer')) }, '仅选审查'),
+            h('button', { style: btnStyle, onClick: () => selectBy((m) => m.model.provider === 'antigravity-carbon') }, '在 Carbon'),
             h('button', { style: btnStyle, onClick: () => selectBy((m) => m.model.provider === 'dsh-opencode-go') }, '在 OpenCode Go'),
             h('button', { style: btnStyle, onClick: () => selectBy((m) => m.model.provider === 'antigravity-helium') }, '在 Helium'),
             h('button', { style: btnStyle, onClick: () => selectBy((m) => m.model.provider === 'commandcode') }, '在 CommandCode')
@@ -431,7 +459,8 @@ window.__ModuleLoader__.load({
             targetOption === '__custom__' ? h('input', { style: { ...inputStyle, width: '140px' }, placeholder: 'provider', value: customProv, onChange: (e) => setCustomProv(e.target.value) }) : null,
             targetOption === '__custom__' ? h('input', { style: { ...inputStyle, width: '200px' }, placeholder: 'model', value: customModel, onChange: (e) => setCustomModel(e.target.value) }) : null,
             targetOption === '__custom__' ? h('input', { style: { ...inputStyle, width: '80px' }, placeholder: 'effort', value: customEffort, onChange: (e) => setCustomEffort(e.target.value) }) : null,
-            h('button', { style: primaryBtn, disabled: busy || selected.size === 0, onClick: runPreviewBatch }, `批量切换所选 (${selected.size})`)
+            h('button', { style: primaryBtn, disabled: busy || selected.size === 0, onClick: runPreviewBatch }, `批量切换所选 (${selected.size})`),
+            h('button', { style: { ...btnStyle, borderColor: '#7c3aed', color: '#6d28d9' }, disabled: busy || selected.size === 0, onClick: runSaveSelectedPartial }, `存为局部设置 (${selected.size})`)
           ),
           // Member table
           h('div', { style: { maxHeight: '340px', overflowY: 'auto', border: '1px solid rgba(148,163,184,0.2)', borderRadius: '8px' } },
